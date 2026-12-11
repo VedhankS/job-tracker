@@ -10,9 +10,29 @@ from sqlalchemy import inspect, text
 db = SQLAlchemy()
 jwt = JWTManager()
 
+def _parse_json(val):
+    """Normalize a JSON column value to a Python list/dict.
+
+    Module-level (not nested inside to_dict) so the function object is
+    created once at import instead of once per row on every response.
+    """
+    if val is None:
+        return []
+    if isinstance(val, (list, dict)):
+        return val
+    if isinstance(val, str):
+        try:
+            return json.loads(val)
+        except Exception:
+            return [val]
+    return val
+
+
 class Job(db.Model):
     id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(db.Integer, nullable=False)
+    # Indexed because GET /jobs filters on user_id on every dashboard load.
+    # Without it the database scans the whole table for every request.
+    user_id = db.Column(db.Integer, nullable=False, index=True)
     company = db.Column(db.String(100), nullable=False)
     role = db.Column(db.String(100), nullable=False)
     status = db.Column(db.String(30), nullable=False, default="applied")
@@ -23,18 +43,6 @@ class Job(db.Model):
     skills = db.Column(db.JSON, nullable=True)
 
     def to_dict(self):
-        def _parse_json(val):
-            if val is None:
-                return []
-            if isinstance(val, (list, dict)):
-                return val
-            if isinstance(val, str):
-                try:
-                    return json.loads(val)
-                except Exception:
-                    return [val]
-            return val
-
         return {
             "id": self.id,
             "user_id": self.user_id,
@@ -90,6 +98,10 @@ def create_app(test_config=None):
                 for col_name, col_type in new_columns:
                     if col_name not in existing_cols:
                         db.session.execute(text(f"ALTER TABLE job ADD COLUMN {col_name} {col_type}"))
+                # Create the user_id index on existing databases (new ones get it
+                # automatically from the model definition). IF NOT EXISTS makes
+                # this a no-op once the index already exists.
+                db.session.execute(text("CREATE INDEX IF NOT EXISTS ix_job_user_id ON job (user_id)"))
                 db.session.commit()
         except Exception as e:
             db.session.rollback()
