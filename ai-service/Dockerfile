@@ -1,13 +1,20 @@
 FROM python:3.12-slim
 
-# Set working directory
 WORKDIR /app
 
-RUN pip install uv
+ENV OMP_NUM_THREADS=1 \
+    OPENBLAS_NUM_THREADS=1 \
+    MALLOC_ARENA_MAX=2 \
+    TOKENIZERS_PARALLELISM=false
+
+RUN pip install --no-cache-dir uv
 
 COPY requirements.txt .
 
-RUN uv pip install --system -r requirements.txt
+RUN uv pip install --system --no-cache -r requirements.txt
+
+# Pre-bake Chroma's ONNX embedding model into the image so it never downloads at runtime
+RUN python -c "from chromadb.utils.embedding_functions import DefaultEmbeddingFunction; DefaultEmbeddingFunction()(['warmup'])"
 
 COPY . .
 
