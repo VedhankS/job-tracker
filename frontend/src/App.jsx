@@ -2,10 +2,15 @@ import { Routes, Route, Navigate } from 'react-router-dom';
 import Login from './components/login';
 import Register from './components/register';
 import Dashboard from './components/dashboard';
+import WakeUpScreen from './components/WakeUpScreen';
 import { useAuth } from './AuthContext';
 
 export default function App() {
-  const { token } = useAuth();
+  const { token, wakeState, wakeDismissed } = useAuth();
+
+  if (wakeState.status !== 'ready' && !wakeDismissed) {
+    return <WakeUpScreen />;
+  }
 
   return (
     <Routes>

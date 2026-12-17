@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { useAuth } from "../AuthContext";
+import { fetchWithRetry } from "../utils/fetchWithRetry";
 
 const AUTH_API_URL = "https://job-tracker-r0ko.onrender.com";
 
@@ -19,13 +20,15 @@ export default function Login() {
     setError('');
 
     try {
-      const res = await fetch(`${AUTH_API_URL}/login`, {
+      const res = await fetchWithRetry(`${AUTH_API_URL}/login`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json'
         },
-        body: JSON.stringify({ email: cleanEmail, password }),
-      });
+        body: JSON.stringify({ email: cleanEmail, password}),
+      },
+        { timeoutMs: 90000, retries: 2, backoffMs: 2000 }
+      );
 
       const data = await res.json().catch(() => ({}));
 

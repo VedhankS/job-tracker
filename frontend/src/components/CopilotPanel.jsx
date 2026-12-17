@@ -1,15 +1,15 @@
 import React, { useState } from 'react';
 import { useAuth } from '../AuthContext';
+import { fetchWithRetry } from '../utils/fetchWithRetry';
 
 export default function CopilotPanel({ job, onSaveToTracker, onJobUpdated }) {
-  const { authFetch } = useAuth();
+  const { authFetch,AI_API_URL } = useAuth();
   const [jdText, setJdText] = useState(job?.job_description || '');
   const [loading, setLoading] = useState(false);
   const [results, setResults] = useState(null);
   const [error, setError] = useState('');
   const [isSaved, setIsSaved] = useState(false);
 
-  // Check if job already has persisted AI data
   const hasSavedStrategy =
     job && (job.match_score !== null && job.match_score !== undefined || (job.tailored_bullets && job.tailored_bullets.length > 0));
 
@@ -20,7 +20,7 @@ export default function CopilotPanel({ job, onSaveToTracker, onJobUpdated }) {
     setIsSaved(false);
 
     try {
-      // Primary: Use the integrated backend endpoint that orchestrates AI & DB persistence
+
       const res = await authFetch(`/jobs/${job.id}/copilot`, {
         method: 'POST',
         body: JSON.stringify({ text: jdText.trim() }),
@@ -38,12 +38,21 @@ export default function CopilotPanel({ job, onSaveToTracker, onJobUpdated }) {
         onJobUpdated(data.job);
       }
     } catch (err) {
-      // Fallback: If inter-service proxy had an issue, attempt through Nginx gateway /ai route
+      if (err.message?.includes('Session expired')) {
+        setError(err.message);
+        return;
+      }
+      // Fallback: call AI service directly with timeout + retry
       try {
-        const fallbackRes = await fetch('/ai/agent/run', {
-          method: 'POST',
-          body: JSON.stringify({ text: jdText.trim() }),
-        });
+        const fallbackRes = await fetchWithRetry(
+          `${AI_API_URL}/agent/run`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: jdText.trim() }),
+          },
+          { timeoutMs: 90000, retries: 2, backoffMs: 2000 }
+        );
         if (!fallbackRes.ok) throw new Error('AI Service unreachable');
         const fallbackData = await fallbackRes.json();
         setResults(fallbackData.copilot_results);
@@ -67,7 +76,6 @@ export default function CopilotPanel({ job, onSaveToTracker, onJobUpdated }) {
     }
   };
 
-  // Helper to filter out conversational filler, assessment criteria, notes, and number prefixes
   const sanitizeQuestions = (questions) => {
     if (!Array.isArray(questions)) return [];
 
@@ -121,7 +129,6 @@ export default function CopilotPanel({ job, onSaveToTracker, onJobUpdated }) {
     return clean;
   };
 
-  // Determine what to display: current run results, or previously saved insights
   const displayScore = results?.match_data?.score ?? job?.match_score;
   const displaySkills = results?.analysis?.required_skills ?? job?.skills;
   const displayBullets = results?.tailored_bullets ?? job?.tailored_bullets;

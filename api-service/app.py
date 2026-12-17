@@ -1,4 +1,5 @@
 import os
+import time
 import json
 import requests
 from flask import Flask, jsonify, request
@@ -187,6 +188,35 @@ def create_app(test_config=None):
         db.session.commit()
         return "", 204
 
+    RETRYABLE_UPSTREAM_STATUSES = {502, 503, 504}
+    def _request_ai_with_retry(
+        method,
+        url,
+        *,
+        retries=3,
+        backoff_seconds=2.0,
+        timeout=90,
+        testing=False,
+        **kwargs,
+    ):
+        """Call ai-service with exponential backoff on cold-start errors/timeouts."""
+        request_fn = getattr(requests, method.lower())
+        last_exc = None
+        for attempt in range(retries):
+            try:
+                resp = request_fn(url, timeout=timeout, **kwargs)
+                if resp.status_code in RETRYABLE_UPSTREAM_STATUSES and attempt < retries - 1:
+                    if not testing:
+                        time.sleep(backoff_seconds * (2 ** attempt))
+                    continue
+                return resp
+            except requests.exceptions.RequestException as exc:
+                last_exc = exc
+                if attempt < retries - 1:
+                    if not testing:
+                        time.sleep(backoff_seconds * (2 ** attempt))
+                    continue
+                raise last_exc
     @app.post("/jobs/<int:job_id>/copilot")
     @jwt_required()
     def run_job_copilot(job_id):
@@ -200,10 +230,12 @@ def create_app(test_config=None):
 
         ai_url = app.config.get("AI_SERVICE_URL", "http://ai-service:5002").rstrip("/")
         try:
-            resp = requests.post(
+            resp = _request_ai_with_retry(
+                "post",
                 f"{ai_url}/agent/run",
                 json={"text": jd_text},
-                timeout=180
+                timeout=180,
+                testing=app.config.get("TESTING", False),
             )
             if resp.status_code != 200:
                 return {"error": f"AI service error: {resp.text}"}, resp.status_code
@@ -245,8 +277,15 @@ def create_app(test_config=None):
 
         ai_url = app.config.get("AI_SERVICE_URL", "http://ai-service:5002").rstrip("/")
         try:
-            files = {"file": (file.filename, file.stream.read(), file.mimetype or "application/pdf")}
-            resp = requests.post(f"{ai_url}/resume/upload", files=files, timeout=60)
+            file_bytes = file.stream.read()
+            files = {"file": (file.filename, file_bytes, file.mimetype or "application/pdf")}
+            resp = _request_ai_with_retry(
+                "post",
+                f"{ai_url}/resume/upload",
+                files=files,
+                timeout=90,
+                testing=app.config.get("TESTING", False),
+            )
             return resp.json(), resp.status_code
         except requests.exceptions.RequestException as e:
             return {"error": f"Failed to connect to AI service: {str(e)}"}, 503
@@ -264,7 +303,13 @@ def create_app(test_config=None):
 
         ai_url = app.config.get("AI_SERVICE_URL", "http://ai-service:5002").rstrip("/")
         try:
-            resp = requests.post(f"{ai_url}/resume/index", json={"text": text_content}, timeout=60)
+            resp = _request_ai_with_retry(
+                "post",
+                f"{ai_url}/resume/index",
+                json={"text": text_content},
+                timeout=90,
+                testing=app.config.get("TESTING", False),
+            )
             return resp.json(), resp.status_code
         except requests.exceptions.RequestException as e:
             return {"error": f"Failed to connect to AI service: {str(e)}"}, 503
@@ -274,7 +319,12 @@ def create_app(test_config=None):
     def proxy_resume_status():
         ai_url = app.config.get("AI_SERVICE_URL", "http://ai-service:5002").rstrip("/")
         try:
-            resp = requests.get(f"{ai_url}/resume/status", timeout=10)
+            resp = _request_ai_with_retry(
+                "get",
+                f"{ai_url}/resume/status",
+                timeout=60,
+                testing=app.config.get("TESTING", False),
+            )
             return resp.json(), resp.status_code
         except requests.exceptions.RequestException:
             return {"indexed": False, "chunk_count": 0, "available": False}, 200
